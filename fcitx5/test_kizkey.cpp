@@ -51,17 +51,27 @@ int main(int argc, char **argv) {
     instance.initialize();
     require(instance.addonManager().addon("kizkey"), "Kizkey did not load");
 
+    constexpr auto trigger = "Control+Alt+period";
+    // Hazkey filters unhandled shortcuts in the input method phase.
+    const auto inputMethod = instance.watchEvent<EventType::InputContextKeyEvent>(
+        EventWatcherPhase::InputMethod, [key = Key(trigger)](KeyEvent &event) {
+            if (!event.isRelease() && event.key().check(key)) {
+                event.filter();
+            }
+        });
+
     TestContext context(instance.inputContextManager());
     context.setCapabilityFlags(CapabilityFlag::SurroundingText);
     context.focusIn();
     context.setText("設定は configuration");
 
-    constexpr auto trigger = "Control+Alt+period";
     require(context.press(trigger), "No completion mode after the trigger");
+    context.setText("設定は configuration");
     auto profiles = context.inputPanel().candidateList();
     require(profiles && profiles->size() == 1 &&
             profiles->candidate(0).text().toString() == "nixos", "Missing NixOS profile");
     require(context.press("1"), "Profile selection was not handled");
+    context.setText("設定は configuration");
     auto suggestions = context.inputPanel().candidateList();
     require(suggestions && suggestions->size() == 1 &&
             suggestions->candidate(0).text().toString() == "configuration.nix",

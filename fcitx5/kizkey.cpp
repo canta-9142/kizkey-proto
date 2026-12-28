@@ -150,13 +150,24 @@ private:
 class Kizkey final : public AddonInstance {
 public:
     explicit Kizkey(Instance &instance) {
+        // Hazkey can filter a shortcut before PostInputMethod sees it.
         handlers_.push_back(instance.watchEvent<EventType::InputContextKeyEvent>(
-            EventWatcherPhase::PostInputMethod, [this](KeyEvent &event) { open(event); }));
-        handlers_.push_back(instance.watchEvent<EventType::InputContextKeyEvent>(
-            EventWatcherPhase::PreInputMethod, [this](KeyEvent &event) { select(event); }));
+            EventWatcherPhase::PreInputMethod, [this](KeyEvent &event) {
+                open(event);
+                if (!event.filtered()) {
+                    select(event);
+                }
+            }));
+        handlers_.push_back(instance.watchEvent<EventType::InputContextSurroundingTextUpdated>(
+            EventWatcherPhase::PreInputMethod, [this](SurroundingTextUpdatedEvent &event) {
+                auto *context = event.inputContext();
+                // Wayland frontends can resend the same state for each key event.
+                if (context_.get() == context && !sameSurrounding(context->surroundingText())) {
+                    close(context);
+                }
+            }));
         for (const auto type : {EventType::InputContextFocusOut,
                                 EventType::InputContextReset,
-                                EventType::InputContextSurroundingTextUpdated,
                                 EventType::InputContextCapabilityChanged,
                                 EventType::InputContextInputMethodDeactivated}) {
             handlers_.push_back(instance.watchEvent(
@@ -196,6 +207,7 @@ private:
         }
 
         close(context_.get());
+        surrounding_ = surrounding;
         auto profiles = std::make_unique<CommonCandidateList>();
         const auto generation = generation_ + 1;
         for (auto &match : matches) {
@@ -237,10 +249,17 @@ private:
         context->updateUserInterface(UserInterfaceComponent::InputPanel);
     }
 
+    bool sameSurrounding(const SurroundingText &surrounding) const {
+        return surrounding.isValid() && surrounding.cursor() == surrounding_.cursor() &&
+               surrounding.anchor() == surrounding_.anchor() &&
+               surrounding.text() == surrounding_.text();
+    }
+
     bool isCurrent(InputContext *context, std::size_t generation) const {
         const auto list = candidateList_.lock();
         return generation == generation_ && context_.get() == context && list &&
-               context->inputPanel().candidateList() == list && canComplete(*context);
+               context->inputPanel().candidateList() == list && canComplete(*context) &&
+               sameSurrounding(context->surroundingText());
     }
 
     void close(InputContext *context, bool update = true) {
@@ -251,6 +270,7 @@ private:
         const auto list = candidateList_.lock();
         context_.unwatch();
         candidateList_.reset();
+        surrounding_ = SurroundingText();
         ++generation_;
         if (list && context->inputPanel().candidateList() == list) {
             context->inputPanel().setCandidateList(nullptr);
@@ -300,6 +320,7 @@ private:
     Completion completion_;
     TrackableObjectReference<InputContext> context_;
     std::weak_ptr<CandidateList> candidateList_;
+    SurroundingText surrounding_;
     std::size_t generation_ = 0;
     std::vector<std::unique_ptr<HandlerTableEntry<EventHandler>>> handlers_;
 };
